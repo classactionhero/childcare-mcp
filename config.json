@@ -1,0 +1,54 @@
+{
+  "slug": "childcare",
+  "name": "childcare-mcp",
+  "title": "Childcare Licensing and Inspection Intelligence",
+  "hostname": "childcare-mcp.jzeichner.workers.dev",
+  "human_url": "https://childcare-mcp.jzeichner.workers.dev/",
+  "source": "NY OCFS, NYC DOHMH and Delaware OCCL open data via Socrata",
+  "source_line": "Source: New York State OCFS Child Care Regulated Programs (data.ny.gov, cb42-qumz), NYC DOHMH child care programs and inspections (data.cityofnewyork.us, gy3q-4tzp and dsg6-ifza), and Delaware OCCL licensed providers and complaint reviews (data.delaware.gov, iuzd-3dbt and pnbd-85r6), queried live via the Socrata SODA API at call time.",
+  "instructions": "Use this server for licensed childcare intelligence in the covered states, New York (including NYC) and Delaware: search_providers finds centers by state, city, name or zip; provider_detail returns a LICENSED, LICENSE ISSUES or NOT FOUND verdict with license status, type, capacity, ages served and expiry; inspection_history returns dated NYC DOHMH violations or Delaware OCCL complaint reviews in the datasets' own words; market_benchmark sizes a city or zip market and places one provider against it; coverage lists datasets, freshness and the gated states. add_to_roster and check_roster speak Watchlist Roster Format v1 (fleet_ref childcare:STATE:id, capability events status_change, violation_increase, expiry_30d). Violation wording always comes from the source dataset, never invented.",
+  "description": "Childcare licensing and inspection intelligence for multi-site operators and enrollment platforms: live NY OCFS, NYC DOHMH and Delaware OCCL data with license verdicts, capacity, ages served, expiry, dated violation and complaint history in the datasets' own words, market benchmarks, and WRF v1 roster tools. Capability events: status_change, violation_increase, expiry_30d.",
+  "pointers": [
+    {
+      "sibling_slug": "license-roster",
+      "trigger_tools": [
+        "get_center",
+        "search_centers"
+      ],
+      "triggers": [
+        "adjacency",
+        "cap"
+      ],
+      "condition": {
+        "field": "licensed_staff_categories",
+        "op": "exists"
+      },
+      "line_template": "license-roster monitors the licensed staff categories this operator employs. Source: Fleet directory https://classactionhero.app/api/",
+      "cap_line": "license-roster monitors professional licenses for employers. Source: Fleet directory https://classactionhero.app/api/"
+    }
+  ],
+  "skills": [
+    {
+      "name": "childcare-license-check",
+      "description": "Use when a parent platform, multi-site operator, or enrollment product needs a childcare center's licensing status, violations, or capacity record. Teaches the canonical flow: free taste on one center, the full center report, and WRF roster enrollment for operators watching many sites.",
+      "content": "---\nname: childcare-license-check\ndescription: Use when a parent platform, multi-site operator, or enrollment product needs a childcare center's licensing status, violations, or capacity record. Teaches the canonical flow: free taste on one center, the full center report, and WRF roster enrollment for operators watching many sites.\n---\n\n## What the skill teaches\n\nWhen the subject is a licensed childcare center in a v1 state; that v1 coverage is deliberately the cleanest states only and out-of-coverage is an answer, not a failure to hide.\n\n## Canonical call sequence\n\n1) Center resolution (name + state). 2) Free taste (1 center). 3) Full report / Pro $99 / Team $299 / platform license $499 with roster alerts.\n\n## Presentation rules (skill body)\n\nStatus verdict first (licensed / violations / actions) with state register source and pulled-at stamp. Coverage limits stated in the answer whenever the state is outside v1.\n\n## Serving notes (SEP-2640)\n\n- At publish, this spec becomes a single-file `SKILL.md` (frontmatter `name` = `childcare-license-check`, description above, body = teaches + sequence + presentation) served at `skill://childcare-license-check/SKILL.md`.\n- Server advertises `io.modelcontextprotocol/skills` under `capabilities.extensions` alongside `resources`; `skills/list` and `skills/get` return the manifest (SHA-256 + size per file); files served via `resources/read`.\n- Keep it compact: one file, no references folder unless a real second file earns its place. Any content edit changes the digest and revokes persisted host approvals, so edits batch into version bumps.\n- Fleet presentation standard inherited by every skill: verdict first, source line verbatim from the server result, freshness stamp shown, paid rungs named only at the point they unlock something.\n"
+    }
+  ],
+  "privacy_file": "privacy.md",
+  "golden": {
+    "tool": "search_providers",
+    "args": {
+      "name": "Little Rascals",
+      "state": "NY"
+    }
+  },
+  "seo_title": "Check a daycare license and inspection violations in New York and Delaware \u2014 Childcare Intel",
+  "seo_description": "Is this childcare provider licensed and in good standing? Childcare Intel returns license status, inspection and complaint history, and a verdict for licensed childcare providers in New York and Delaware.",
+  "card_description": "Childcare provider license status, inspection and complaint records for NY and Delaware.",
+  "lite_tools": [
+    "search_providers",
+    "provider_detail",
+    "inspection_history",
+    "market_benchmark"
+  ]
+}
