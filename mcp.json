@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "childcare": {
+      "url": "https://childcare-mcp.jzeichner.workers.dev/mcp",
+      "type": "streamable-http"
+    }
+  }
+}
