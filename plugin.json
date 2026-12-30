@@ -1,0 +1,6 @@
+{
+  "name": "childcare",
+  "version": "1.0.0",
+  "description": "Childcare licensing + inspection data, NY + DE. WRF: status_change, violation_increase, expiry_30d.",
+  "mcpServers": "./mcp.json"
+}
