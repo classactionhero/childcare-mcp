@@ -1,0 +1,51 @@
+{
+ "probed_at": "2026-12-28T22:59:21.263179+00:00",
+ "datasets": [
+  {
+   "key": "ny",
+   "state": "NY",
+   "domain": "data.ny.gov",
+   "id": "cb42-qumz",
+   "name": "NY OCFS Child Care Regulated Programs",
+   "role": "providers + license status + capacity + expiry",
+   "rows": 16908
+  },
+  {
+   "key": "nycProg",
+   "state": "NY",
+   "domain": "data.cityofnewyork.us",
+   "id": "gy3q-4tzp",
+   "name": "NYC DOHMH Active Child Care Programs",
+   "role": "NYC providers + capacity",
+   "rows": 2752
+  },
+  {
+   "key": "nycInsp",
+   "state": "NY",
+   "domain": "data.cityofnewyork.us",
+   "id": "dsg6-ifza",
+   "name": "NYC DOHMH Childcare Center Inspections",
+   "role": "NYC inspection + violation history",
+   "rows": 27828
+  },
+  {
+   "key": "deProv",
+   "state": "DE",
+   "domain": "data.delaware.gov",
+   "id": "iuzd-3dbt",
+   "name": "Delaware Licensed Child Care Providers and Facilities",
+   "role": "providers + capacity + ages served",
+   "rows": 1228
+  },
+  {
+   "key": "deComp",
+   "state": "DE",
+   "domain": "data.delaware.gov",
+   "id": "pnbd-85r6",
+   "name": "Delaware Child Care Licensing Complaint Reviews",
+   "role": "complaint investigations in plain words",
+   "rows": 2302
+  }
+ ],
+ "total_providers": 20888
+}
