@@ -61,7 +61,7 @@ Updated: 2026-12-28. State: LIVE, verified, registry published.
 - Alerts: the fleet alerts worker contract for this server is in
   ALERTS-INTEGRATION.md (sources.childcare[] shape). Webhook
   delivery is live-capable fleet-wide; email alerts wait on the
-  Brevo authorized-IP fix, a Jordan dashboard step. No sends made.
+  Brevo authorized-IP fix, an owner dashboard step. No sends made.
 
 ## Registry
 
@@ -84,7 +84,7 @@ Updated: 2026-12-28. State: LIVE, verified, registry published.
   enrollment platforms and operator groups, with v1 coverage
   stated honestly. Draft only, not sent.
 
-## THE GATE (verbatim from PROGRAM.md, Jordan 2026-12-28)
+## THE GATE (verbatim from PROGRAM.md, 2026-12-28)
 
 P3 v1 ships full tool shape over the first states with clean
 Socrata/state data (named in its PREFLIGHT.md). SCALE-UP beyond the
@@ -111,8 +111,8 @@ local-services.
 - None for v1. Named non-blockers: NY OCFS inspection detail is
   portal-only (never scraped, v2); MD, IL and DC catalog probes
   timed out from this network and are recorded as
-  unprobed-to-depth, not absent; Glama listing claim is a Jordan
+  unprobed-to-depth, not absent; Glama listing claim is an owner
   step; email alert delivery waits on the fleet Brevo IP fix
-  (Jordan dashboard step, see ALERTS-INTEGRATION.md).
+  (owner dashboard step, see ALERTS-INTEGRATION.md).
 
 Chassis: 1.1.1 (fleet single-source, adopted 2026-12-28, missing-items WS2; pointers + key rollup + skills serving + /privacy live, golden verify ALL PASS post-deploy).
