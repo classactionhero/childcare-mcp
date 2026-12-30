@@ -1,0 +1,260 @@
+// === DATA LAYER (per-server: loadData + dataBlock) ===================
+// Live Socrata architecture (see PREFLIGHT.md): the Worker queries
+// state open-data SODA endpoints per tool call. Nothing is baked
+// except the coverage block written by refresh.py.
+
+const DS = {
+  ny: { domain: "data.ny.gov", id: "cb42-qumz", label: "NY OCFS Child Care Regulated Programs" },
+  nycProg: { domain: "data.cityofnewyork.us", id: "gy3q-4tzp", label: "NYC DOHMH Active Child Care Programs" },
+  nycInsp: { domain: "data.cityofnewyork.us", id: "dsg6-ifza", label: "NYC DOHMH Childcare Center Inspections" },
+  deProv: { domain: "data.delaware.gov", id: "iuzd-3dbt", label: "Delaware Licensed Child Care Providers and Facilities" },
+  deComp: { domain: "data.delaware.gov", id: "pnbd-85r6", label: "Delaware Child Care Licensing Complaint Reviews" },
+};
+const COVERAGE = __COVERAGE_JS__;
+const GATED_STATES = ["CT", "CO", "TX", "FL", "CA", "IL", "MD", "WA", "DC", "NJ"];
+const WRF_EVENTS = ["status_change", "violation_increase", "expiry_30d"];
+const SODA_SOURCE = "NY OCFS, NYC DOHMH and Delaware OCCL open data via Socrata SODA (live query)";
+
+let CACHE = null;
+async function loadData(env) {
+  if (!CACHE) CACHE = { coverage: COVERAGE, gated: GATED_STATES };
+  return CACHE;
+}
+function dataBlock(data) {
+  const c = (data && data.coverage) || COVERAGE;
+  return {
+    mode: "live Socrata queries at call time",
+    states: ["NY", "DE"],
+    datasets: c.datasets,
+    total_providers: c.total_providers,
+    coverage_probed_at: c.probed_at,
+  };
+}
+async function dataBlockSafe(env) {
+  try { return dataBlock(await loadData(env)); } catch { return { states: ["NY", "DE"], total_providers: 0 }; }
+}
+
+async function soda(ds, params) {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params || {})) {
+    if (v !== undefined && v !== null && v !== "") qs.set(k, String(v));
+  }
+  const url = `https://${ds.domain}/resource/${ds.id}.json?${qs.toString()}`;
+  const res = await fetch(url, {
+    headers: { "User-Agent": "childcare-mcp/1.0 (https://childcare-mcp.jzeichner.workers.dev/mcp)", Accept: "application/json" },
+    signal: AbortSignal.timeout(25000),
+  });
+  if (!res.ok) throw new Error(`Socrata ${ds.id} HTTP ${res.status}`);
+  const body = await res.json();
+  if (!Array.isArray(body)) throw new Error(`Socrata ${ds.id} returned a non-array body`);
+  return body;
+}
+function esc(s) { return String(s).replace(/'/g, "''"); }
+function up(s) { return String(s || "").toUpperCase(); }
+function d10(s) { return s ? String(s).slice(0, 10) : null; }
+function intOrNull(v) { const n = parseInt(v, 10); return Number.isFinite(n) ? n : null; }
+
+function normNY(r) {
+  return {
+    id: "NY:" + r.facility_id, fleet_ref: "childcare:NY:" + r.facility_id,
+    state: "NY", source_dataset: "data.ny.gov/cb42-qumz",
+    name: r.facility_name || null, city: r.city || null, zip: r.zip_code || null,
+    county_or_borough: r.county || null, phone: r.phone_number || null,
+    provider_name: r.provider_name || null,
+    license_type: null, license_type_code: r.program_type || null,
+    license_status: r.facility_status || null,
+    license_issued: d10(r.license_issue_date), license_expiry: d10(r.license_expiration_date),
+    opened: d10(r.facility_opened_date),
+    capacity_total: intOrNull(r.total_capacity),
+    capacities: { infant: intOrNull(r.infant_capacity), toddler: intOrNull(r.toddler_capacity), preschool: intOrNull(r.preschool_capacity), school_age: intOrNull(r.school_age_capacity) },
+    ages_served: r.capacity_description || null, capacity_description: r.capacity_description || null,
+  };
+}
+function normNYCProg(r) {
+  return {
+    id: "NY:" + r.dcid, fleet_ref: "childcare:NY:" + r.dcid,
+    state: "NY", source_dataset: "data.cityofnewyork.us/gy3q-4tzp",
+    name: r.program_name || null, city: r.borough || null, zip: r.zipcode || null,
+    county_or_borough: r.borough || null, phone: r.phone || null,
+    address: r.address || null, permit_number: r.permit_number || null,
+    license_type: r.facility_type || null, license_type_code: r.program_type || null,
+    license_status: "Active permit (NYC DOHMH active programs file)",
+    license_issued: null, license_expiry: null,
+    capacity_total: intOrNull(r.capacity), capacities: null,
+    ages_served: r.age_range || null, capacity_description: null,
+  };
+}
+function normNYCInsp(r) {
+  return {
+    id: "NY:" + r.dc_id, fleet_ref: "childcare:NY:" + r.dc_id,
+    state: "NY", source_dataset: "data.cityofnewyork.us/dsg6-ifza",
+    name: r.centername || null, city: r.borough || null, zip: r.zipcode || null,
+    county_or_borough: r.borough || null, phone: r.phone || null,
+    address: [r.building, r.street].filter(Boolean).join(" ") || null,
+    permit_number: r.permitnumber || null,
+    license_type: r.childcaretype || null, license_type_code: r.programtype || null,
+    license_status: r.status || null,
+    license_issued: d10(r.datepermitted), license_expiry: d10(r.permitexp),
+    capacity_total: intOrNull(r.maximumcapacity), capacities: null,
+    ages_served: r.agerange || null, capacity_description: null,
+  };
+}
+function normDE(r) {
+  return {
+    id: "DE:" + r.resource_id, fleet_ref: "childcare:DE:" + r.resource_id,
+    state: "DE", source_dataset: "data.delaware.gov/iuzd-3dbt",
+    name: r.resource_name || null, city: r.site_city || null, zip: r.site_zip_code || null,
+    county_or_borough: r.site_county || null, phone: r.phone_number || null,
+    address: r.site_street_address || null,
+    license_type: r.resource_type || null, license_type_code: null,
+    license_status: null,
+    license_issued: null, license_expiry: null,
+    capacity_total: intOrNull(r.capacity), capacities: null,
+    ages_served: r.age_range || null, age_group: r.age_group || null,
+    hours: (r.site_opens_at || r.site_closes_at) ? `${r.site_opens_at || "?"} to ${r.site_closes_at || "?"}` : null,
+    injuries_report: r.injuries_report || null,
+  };
+}
+
+const BAD_STATUS = /suspend|revocation|denial|revoked|denied/i;
+function statusVerdict(p) {
+  const s = p.license_status || "";
+  if (BAD_STATUS.test(s)) return "LICENSE ISSUES";
+  if (/expired/i.test(s)) return "LICENSE ISSUES";
+  if (/license|registration|permitted|active/i.test(s)) return "LICENSED";
+  return null;
+}
+function monthsAgo(n) {
+  const d = new Date(); d.setMonth(d.getMonth() - n);
+  return d.toISOString().slice(0, 10);
+}
+async function deComplaints(resourceId, limit) {
+  return soda(DS.deComp, { resource_id: resourceId, $order: "investigation_completed DESC", $limit: limit || 50 });
+}
+function deVerdict(p, complaints) {
+  const recent = complaints.filter((c) => c.investigation_result === "Substantiated" && (c.investigation_completed || "") >= monthsAgo(24));
+  if (recent.length) return { verdict: "LICENSE ISSUES", reason: `${recent.length} Substantiated complaint review(s) in the last 24 months in Delaware OCCL data.` };
+  return { verdict: "LICENSED", reason: "Delaware lists this record as a licensed provider type and no Substantiated complaint review appears in the last 24 months. Delaware publishes no license status or expiry field, so this verdict rests on the provider type plus the complaint record." };
+}
+async function nycHistory(dcId, limit) {
+  const rows = await soda(DS.nycInsp, { dc_id: dcId, $order: "inspectiondate DESC", $limit: limit || 100 });
+  const seen = new Set(); const out = [];
+  for (const r of rows) {
+    const key = [r.inspectiondate, r.violationcategory, (r.regulationsummary || "").slice(0, 80), r.healthcodesubsection].join("|");
+    if (seen.has(key)) continue; seen.add(key); out.push(r);
+  }
+  return out;
+}
+function nycVerdict(p, history) {
+  const base = statusVerdict(p);
+  if (base === "LICENSE ISSUES") return { verdict: base, reason: `NYC DOHMH status is "${p.license_status}".` };
+  if (history && history.length) {
+    const latest = (history[0].inspectiondate || "").slice(0, 10);
+    const bad = history.filter((r) => (r.inspectiondate || "").slice(0, 10) === latest && (r.violationcategory === "CRITICAL" || r.violationcategory === "PUBLIC HEALTH HAZARD"));
+    if (bad.length) return { verdict: "LICENSE ISSUES", reason: `${bad.length} CRITICAL or PUBLIC HEALTH HAZARD violation(s) on the most recent inspection date in the data (${latest}).` };
+  }
+  return { verdict: "LICENSED", reason: `NYC DOHMH status is "${p.license_status}" and the most recent inspection date in the data carries no CRITICAL or PUBLIC HEALTH HAZARD violation.` };
+}
+
+// Resolve a provider by prefixed id or fleet_ref. Returns
+// {provider, extra} or null. extra carries complaints (DE) or
+// history (NYC) when the resolution already fetched them.
+async function resolveProvider(rawId) {
+  let id = String(rawId || "").trim();
+  if (id.startsWith("childcare:")) id = id.slice("childcare:".length);
+  if (id.startsWith("NYC:")) id = "NY:" + id.slice(4);
+  const m = id.match(/^([A-Za-z]{2}):(.+)$/);
+  if (!m) {
+    if (/^DC\d+/i.test(id)) return resolveProvider("NY:" + id.toUpperCase());
+    return null;
+  }
+  const st = m[1].toUpperCase(), rest = m[2];
+  if (st === "DE") {
+    const rows = await soda(DS.deProv, { resource_id: rest, $limit: 1 });
+    if (!rows.length) return null;
+    const p = normDE(rows[0]);
+    const complaints = await deComplaints(rest);
+    return { provider: p, complaints, verdictInfo: deVerdict(p, complaints) };
+  }
+  if (st === "NY" && /^DC\d+$/i.test(rest)) {
+    const dc = rest.toUpperCase();
+    const prog = await soda(DS.nycProg, { dcid: dc, $limit: 1 });
+    const history = await nycHistory(dc);
+    let p = null;
+    if (prog.length) p = normNYCProg(prog[0]);
+    else if (history.length) p = normNYCInsp(history[0]);
+    if (!p) return null;
+    if (history.length) { const hp = normNYCInsp(history[0]); p.license_status = hp.license_status; p.license_expiry = hp.license_expiry; p.permit_number = hp.permit_number; }
+    return { provider: p, history, verdictInfo: nycVerdict(p, history) };
+  }
+  if (st === "NY") {
+    const rows = await soda(DS.ny, { facility_id: rest, $limit: 1 });
+    if (!rows.length) return null;
+    const p = normNY(rows[0]);
+    const v = statusVerdict(p);
+    return { provider: p, verdictInfo: { verdict: v || "LICENSED", reason: `NY OCFS facility_status is "${p.license_status}".` } };
+  }
+  return null;
+}
+async function findByNameCity(args) {
+  const hits = await searchProvidersRaw({ state: args.state, name: args.name, city: args.city, limit: 1 });
+  if (!hits.length) return null;
+  return resolveProvider(hits[0].id);
+}
+async function searchProvidersRaw(args) {
+  const limit = Math.min(Math.max(parseInt(args.limit, 10) || 10, 1), 25);
+  const out = [];
+  const states = args.state ? [String(args.state).toUpperCase()] : ["NY", "DE"];
+  for (const st of states) {
+    if (st === "NY") {
+      const conds = [];
+      if (args.name) conds.push(`upper(facility_name) like '%${esc(up(args.name))}%'`);
+      if (args.city) conds.push(`upper(city) = '${esc(up(args.city))}'`);
+      if (args.zip) conds.push(`zip_code = '${esc(args.zip)}'`);
+      const rows = await soda(DS.ny, { $limit: limit, $order: "facility_name", ...(conds.length ? { $where: conds.join(" AND ") } : {}) });
+      out.push(...rows.map(normNY));
+      const conds2 = [];
+      if (args.name) conds2.push(`upper(program_name) like '%${esc(up(args.name))}%'`);
+      if (args.zip) conds2.push(`zipcode = '${esc(args.zip)}'`);
+      if (args.city && /^(BROOKLYN|BRONX|QUEENS|MANHATTAN|STATEN ISLAND)$/i.test(args.city)) conds2.push(`upper(borough) = '${esc(up(args.city))}'`);
+      if (conds2.length || args.city) {
+        const rows2 = await soda(DS.nycProg, { $limit: limit, $order: "program_name", ...(conds2.length ? { $where: conds2.join(" AND ") } : {}) });
+        out.push(...rows2.map(normNYCProg));
+      }
+    } else if (st === "DE") {
+      const conds = [];
+      if (args.name) conds.push(`upper(resource_name) like '%${esc(up(args.name))}%'`);
+      if (args.city) conds.push(`upper(site_city) = '${esc(up(args.city))}'`);
+      if (args.zip) conds.push(`site_zip_code = '${esc(args.zip)}'`);
+      const rows = await soda(DS.deProv, { $limit: limit, $order: "resource_name", ...(conds.length ? { $where: conds.join(" AND ") } : {}) });
+      out.push(...rows.map(normDE));
+    }
+  }
+  const seen = new Set();
+  return out.filter((p) => (seen.has(p.fleet_ref) ? false : (seen.add(p.fleet_ref), true))).slice(0, limit);
+}
+function wrfRow(p, verdictInfo) {
+  return {
+    roster_id: null,
+    entity: {
+      kind: "facility",
+      fleet_ref: p.fleet_ref,
+      display_name: p.name,
+      jurisdiction: p.state,
+      attributes: {
+        provider_id: p.id, license_type: p.license_type, license_type_code: p.license_type_code,
+        license_status: p.license_status, verdict: verdictInfo ? verdictInfo.verdict : null,
+        capacity_total: p.capacity_total, city: p.city, zip: p.zip,
+        license_expiry: p.license_expiry, source_dataset: p.source_dataset,
+      },
+    },
+    watch: { events: WRF_EVENTS.slice(), channels: ["webhook", "email"] },
+  };
+}
+function median(nums) {
+  if (!nums.length) return null;
+  const s = nums.slice().sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+}
+// === END DATA LAYER ==================================================
