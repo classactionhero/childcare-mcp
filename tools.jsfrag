@@ -1,0 +1,170 @@
+// === TOOLS (per-server) ==============================================
+const TOOLS = {
+  search_providers: {
+    title: "Search Childcare Providers",
+    description: "Search licensed childcare providers in the v1 states (New York including NYC, and Delaware) by state, city, name fragment or zip code. Returns compact provider records with license status, capacity, each provider's fleet_ref and a ready WRF roster row. Use this first to find a center or build a market list.",
+    example: 'search_providers with {"state":"NY","name":"Little Rascals"}',
+    inputSchema: { type: "object", properties: { state: { type: "string", enum: ["NY", "DE"] }, city: { type: "string" }, name: { type: "string" }, zip: { type: "string" }, limit: { type: "number" } }, required: [] },
+    outputSchema: envelopeSchema({ verdict: { type: "string" }, count: { type: "number" }, providers: { type: "array" } }, ["verdict", "count"]),
+    annotations: READ_ONLY,
+    async run(args, data) {
+      const list = await searchProvidersRaw(args);
+      const providers = list.map((p) => ({ id: p.id, fleet_ref: p.fleet_ref, name: p.name, state: p.state, city: p.city, zip: p.zip, license_status: p.license_status, license_type: p.license_type, license_type_code: p.license_type_code, capacity_total: p.capacity_total, ages_served: p.ages_served, source_dataset: p.source_dataset, wrf_row: wrfRow(p, null) }));
+      return dataResult({ verdict: list.length ? `${list.length} licensed provider(s) matched in v1 coverage (NY, DE).` : "NOT FOUND: no provider matched in v1 coverage (NY, DE). Other states are gated, see the coverage tool.", count: list.length, providers }, data);
+    },
+  },
+  provider_detail: {
+    title: "Provider Detail and License Verdict",
+    description: "Get one childcare provider's full record and verdict: LICENSED, LICENSE ISSUES or NOT FOUND, with license status, license type, capacity, ages served, expiry and an inspection or complaint summary. Pass provider_id from search_providers (for example NY:17425, NY:DC40087, DE:27399) or a fleet_ref, or name plus city.",
+    example: 'provider_detail with {"provider_id":"NY:17425"}',
+    inputSchema: { type: "object", properties: { provider_id: { type: "string" }, name: { type: "string" }, city: { type: "string" }, state: { type: "string" } }, required: [] },
+    outputSchema: envelopeSchema({ verdict: { type: "string" }, provider: { type: "object" } }, ["verdict"]),
+    annotations: READ_ONLY,
+    async run(args, data) {
+      let found = null;
+      if (args.provider_id) found = await resolveProvider(args.provider_id);
+      else if (args.name) found = await findByNameCity(args);
+      else return toolError("Pass provider_id (from search_providers) or name plus city.");
+      if (!found) return dataResult({ verdict: `NOT FOUND: no provider matching ${args.provider_id || args.name} in v1 coverage (NY, DE), as of ${todayPT()}.`, provider: null }, data);
+      const p = found.provider;
+      let summary = null;
+      if (found.complaints) summary = { complaint_reviews: found.complaints.length, substantiated_total: found.complaints.filter((c) => c.investigation_result === "Substantiated").length, most_recent_review: found.complaints.length ? d10(found.complaints[0].investigation_completed) : null };
+      if (found.history) summary = { inspection_rows_deduped: found.history.length, most_recent_inspection: found.history.length ? d10(found.history[0].inspectiondate) : null, critical_or_hazard_on_latest: found.history.length ? found.history.filter((r) => (r.inspectiondate || "").slice(0, 10) === (found.history[0].inspectiondate || "").slice(0, 10) && (r.violationcategory === "CRITICAL" || r.violationcategory === "PUBLIC HEALTH HAZARD")).length : 0 };
+      return dataResult({ verdict: `${found.verdictInfo.verdict}: ${p.name} (${p.city || ""}, ${p.state}), as of ${todayPT()}. ${found.verdictInfo.reason}`, provider: p, inspection_summary: summary, fleet_ref: p.fleet_ref, wrf_row: wrfRow(p, found.verdictInfo) }, data);
+    },
+  },
+  inspection_history: {
+    title: "Inspection and Complaint History",
+    description: "Get a provider's dated inspection or complaint history, most recent first, in plain words taken from the dataset's own text: NYC DOHMH violation categories and regulation summaries, or Delaware OCCL complaint results and investigation conclusions. Returns a trend verdict. Pass provider_id from search_providers or a fleet_ref.",
+    example: 'inspection_history with {"provider_id":"DE:27399"}',
+    inputSchema: { type: "object", properties: { provider_id: { type: "string" }, name: { type: "string" }, city: { type: "string" }, state: { type: "string" } }, required: [] },
+    outputSchema: envelopeSchema({ verdict: { type: "string" }, events: { type: "array" } }, ["verdict"]),
+    annotations: READ_ONLY,
+    async run(args, data) {
+      let found = null;
+      if (args.provider_id) found = await resolveProvider(args.provider_id);
+      else if (args.name) found = await findByNameCity(args);
+      else return toolError("Pass provider_id (from search_providers) or name plus city.");
+      if (!found) return dataResult({ verdict: `NOT FOUND: no provider matching ${args.provider_id || args.name} in v1 coverage (NY, DE), as of ${todayPT()}.`, events: [] }, data);
+      const p = found.provider;
+      if (found.complaints) {
+        const events = found.complaints.map((c) => ({ date: d10(c.investigation_completed), type: c.investigation_type, result: c.investigation_result, summary: (c.investigation_conclusion || "").slice(0, 600), summary_source: "Delaware OCCL investigation_conclusion text, truncated at 600 characters, not rewritten" }));
+        const sub = found.complaints.filter((c) => c.investigation_result === "Substantiated").length;
+        return dataResult({ verdict: `${p.name}: ${events.length} Delaware OCCL complaint review(s), ${sub} Substantiated. Most recent completed ${events.length ? events[0].date : "none"}. Trend: ${sub ? "substantiated findings on record, see provider_detail for the license verdict" : "no substantiated findings in this dataset"}.`, provider_id: p.id, fleet_ref: p.fleet_ref, wrf_row: wrfRow(p, found.verdictInfo), events }, data);
+      }
+      if (found.history) {
+        const events = found.history.map((r) => ({ date: d10(r.inspectiondate), category: r.violationcategory || null, summary: r.regulationsummary || r.inspectionsummaryresult || null, health_code_subsection: r.healthcodesubsection || null, violation_status: r.violationstatus || null, summary_source: "NYC DOHMH dataset text (regulationsummary), not rewritten" }));
+        const crit = found.history.filter((r) => r.violationcategory === "CRITICAL" || r.violationcategory === "PUBLIC HEALTH HAZARD").length;
+        return dataResult({ verdict: `${p.name}: ${events.length} deduped NYC DOHMH inspection record(s), most recent ${events.length ? events[0].date : "none"}, ${crit} CRITICAL or PUBLIC HEALTH HAZARD record(s) across the file. Note: this NYC file is a historical extract, see coverage for its update stamp.`, provider_id: p.id, fleet_ref: p.fleet_ref, wrf_row: wrfRow(p, found.verdictInfo), events }, data);
+      }
+      return dataResult({ verdict: `${p.name}: no inspection dataset is published for NY OCFS programs in open data. OCFS inspection detail lives on the state portal, which this server does not scrape; it is a v2 source. The license record itself is in provider_detail.`, provider_id: p.id, fleet_ref: p.fleet_ref, wrf_row: wrfRow(p, found.verdictInfo), events: [], note: "Portal-only source, named honestly, never scraped." }, data);
+    },
+  },
+  market_benchmark: {
+    title: "Market Benchmark",
+    description: "Benchmark a childcare market by state plus city or zip: center count, median and average capacity, and the share of providers with recent violations or substantiated complaints where the state publishes them. If provider_id is given, the call also places that provider against the market. Built for operators sizing a market or checking their own position.",
+    example: 'market_benchmark with {"state":"DE","city":"Wilmington","provider_id":"DE:27399"}',
+    inputSchema: { type: "object", properties: { state: { type: "string", enum: ["NY", "DE"] }, city: { type: "string" }, zip: { type: "string" }, provider_id: { type: "string" } }, required: ["state"] },
+    outputSchema: envelopeSchema({ verdict: { type: "string" }, market: { type: "object" } }, ["verdict", "market"]),
+    annotations: READ_ONLY,
+    async run(args, data) {
+      if (!args.city && !args.zip) return toolError("Pass a city or a zip to benchmark.");
+      const st = String(args.state).toUpperCase();
+      let market = null;
+      if (st === "DE") {
+        const conds = [];
+        if (args.city) conds.push(`upper(site_city) = '${esc(up(args.city))}'`);
+        if (args.zip) conds.push(`site_zip_code = '${esc(args.zip)}'`);
+        const rows = await soda(DS.deProv, { $limit: 1000, ...(conds.length ? { $where: conds.join(" AND ") } : {}) });
+        const caps = rows.map((r) => intOrNull(r.capacity)).filter((n) => n !== null);
+        const ids = rows.map((r) => r.resource_id);
+        let withSub = 0;
+        for (let i = 0; i < ids.length; i += 100) {
+          const chunk = ids.slice(i, i + 100).map((x) => `'${esc(x)}'`).join(",");
+          if (!chunk) continue;
+          const g = await soda(DS.deComp, { $select: "resource_id,count(*)", $group: "resource_id", $where: `investigation_result = 'Substantiated' AND resource_id in(${chunk})`, $limit: 5000 });
+          withSub += g.length;
+        }
+        market = { state: "DE", city: args.city || null, zip: args.zip || null, center_count: rows.length, median_capacity: median(caps), average_capacity: caps.length ? Math.round((caps.reduce((a, b) => a + b, 0) / caps.length) * 10) / 10 : null, providers_with_substantiated_complaints: withSub, pct_with_substantiated_complaints: rows.length ? Math.round((withSub / rows.length) * 1000) / 10 : null, violation_measure: "Share of providers with at least one Substantiated Delaware OCCL complaint review (all years in the file)." };
+      } else if (st === "NY" && args.zip) {
+        const rows = await soda(DS.nycProg, { zipcode: String(args.zip), $limit: 1000 });
+        if (rows.length) {
+          const caps = rows.map((r) => intOrNull(r.capacity)).filter((n) => n !== null);
+          const g = await soda(DS.nycInsp, { $select: "permitnumber,count(*)", $group: "permitnumber", $where: `zipcode = '${esc(args.zip)}' AND violationcategory in('CRITICAL','PUBLIC HEALTH HAZARD')`, $limit: 5000 });
+          market = { state: "NY", city: "New York City", zip: args.zip, center_count: rows.length, median_capacity: median(caps), average_capacity: caps.length ? Math.round((caps.reduce((a, b) => a + b, 0) / caps.length) * 10) / 10 : null, providers_with_critical_or_hazard_violations: g.length, pct_with_critical_or_hazard_violations: rows.length ? Math.round((g.length / rows.length) * 1000) / 10 : null, violation_measure: "Share of active NYC programs in this zip with at least one CRITICAL or PUBLIC HEALTH HAZARD record in the NYC DOHMH historical inspections file." };
+        }
+      }
+      if (!market) {
+        const conds = [];
+        if (args.city) conds.push(`upper(city) = '${esc(up(args.city))}'`);
+        if (args.zip) conds.push(`zip_code = '${esc(args.zip)}'`);
+        const rows = await soda(DS.ny, { $limit: 1000, ...(conds.length ? { $where: conds.join(" AND ") } : {}) });
+        const caps = rows.map((r) => intOrNull(r.total_capacity)).filter((n) => n !== null);
+        market = { state: "NY", city: args.city || null, zip: args.zip || null, center_count: rows.length, median_capacity: median(caps), average_capacity: caps.length ? Math.round((caps.reduce((a, b) => a + b, 0) / caps.length) * 10) / 10 : null, providers_with_recent_violations: null, pct_with_recent_violations: null, violation_measure: "NY OCFS publishes no inspection dataset in open data, so no violation share is computed for state-licensed programs outside NYC. NYC zips use the DOHMH file instead." };
+      }
+      let placement = null;
+      if (args.provider_id) {
+        const f = await resolveProvider(args.provider_id);
+        if (f) placement = { provider_id: f.provider.id, fleet_ref: f.provider.fleet_ref, name: f.provider.name, verdict: f.verdictInfo.verdict, capacity_total: f.provider.capacity_total, capacity_vs_median: (f.provider.capacity_total !== null && market.median_capacity !== null) ? f.provider.capacity_total - market.median_capacity : null, wrf_row: wrfRow(f.provider, f.verdictInfo) };
+      }
+      return dataResult({ verdict: `${market.center_count} centers in ${market.city || market.zip} (${market.state}): median capacity ${market.median_capacity}, average ${market.average_capacity}${market.pct_with_substantiated_complaints !== null && market.pct_with_substantiated_complaints !== undefined ? `, ${market.pct_with_substantiated_complaints}% have a Substantiated complaint review` : ""}${market.pct_with_critical_or_hazard_violations ? `, ${market.pct_with_critical_or_hazard_violations}% have a CRITICAL or PUBLIC HEALTH HAZARD record` : ""}.${placement ? ` Placement: ${placement.name} is ${placement.verdict} with capacity ${placement.capacity_total} vs market median ${market.median_capacity}.` : ""}`, market, placement }, data);
+    },
+  },
+  coverage: {
+    title: "Coverage",
+    description: "Report what this server covers: the covered states, each dataset with its id, row count and freshness stamp. Use this before relying on a search.",
+    example: 'coverage with {}',
+    inputSchema: { type: "object", properties: {} },
+    outputSchema: envelopeSchema({ verdict: { type: "string" }, coverage: { type: "object" } }, ["verdict", "coverage"]),
+    annotations: READ_ONLY,
+    async run(args, data) {
+      const c = data.coverage;
+      return dataResult({ verdict: `Coverage: NY and DE, with ${c.total_providers} provider records across ${c.datasets.length} live Socrata datasets, as of ${c.probed_at}.`, coverage: { states: ["NY", "DE"], datasets: c.datasets, total_providers: c.total_providers, probed_at: c.probed_at, wrf_capabilities: WRF_EVENTS } }, data);
+    },
+  },
+  add_to_roster: {
+    title: "Add to Watchlist Roster (WRF)",
+    description: "Validate one fleet_ref against this server's own data and return its canonical Watchlist Roster Format (WRF v1) row, ready to store in a customer roster. Childcare refs look like childcare:NY:17425 or childcare:DE:27399. A ref owned by a sibling server returns a clean error naming the right server.",
+    example: 'add_to_roster with {"fleet_ref":"childcare:NY:17425"}',
+    inputSchema: { type: "object", properties: { fleet_ref: { type: "string" } }, required: ["fleet_ref"] },
+    outputSchema: envelopeSchema({ verdict: { type: "string" }, wrf_row: { type: "object" } }, ["verdict"]),
+    annotations: READ_ONLY,
+    async run(args, data) {
+      const ref = String(args.fleet_ref || "").trim();
+      if (ref.startsWith("license-roster:")) return toolError(`That fleet_ref belongs to the license-roster MCP server (app.classactionhero/license-roster), not childcare. Call add_to_roster on the license-roster server for ${ref}.`);
+      if (ref.startsWith("restaurant-risk:")) return toolError(`That fleet_ref belongs to the restaurant-risk MCP server (app.classactionhero/restaurant-risk), not childcare. Call add_to_roster on the restaurant-risk server for ${ref}.`);
+      if (!ref.startsWith("childcare:")) return toolError(`Unrecognized fleet_ref ${ref}. Childcare refs look like childcare:NY:17425 or childcare:DE:27399.`);
+      const found = await resolveProvider(ref);
+      if (!found) return toolError(`No childcare facility matches ${ref} in v1 coverage (NY, DE). Run search_providers first to get a valid fleet_ref.`);
+      return dataResult({ verdict: `${found.verdictInfo.verdict}: ${found.provider.name} validated against live state data, as of ${todayPT()}. WRF row ready to store.`, wrf_row: wrfRow(found.provider, found.verdictInfo) }, data);
+    },
+  },
+  check_roster: {
+    title: "Check a Watchlist Roster (WRF)",
+    description: "Check a whole roster at once: pass an array of WRF rows or fleet_ref strings and get one verdict table back, summary counts first, then per row fleet_ref, display_name, verdict, as_of and source. Rows owned by sibling servers report FOREIGN_REF with the owning server named and are never dropped, so one roster file can be checked across the fleet.",
+    example: 'check_roster with {"roster":["childcare:NY:17425","restaurant-risk:NYC:40362758"]}',
+    inputSchema: { type: "object", properties: { roster: { type: "array", items: { type: ["string", "object"] } } }, required: ["roster"] },
+    outputSchema: envelopeSchema({ verdict: { type: "string" }, summary: { type: "object" }, rows: { type: "array" } }, ["verdict", "summary", "rows"]),
+    annotations: READ_ONLY,
+    async run(args, data) {
+      const items = Array.isArray(args.roster) ? args.roster : [];
+      if (!items.length) return toolError("Pass a non-empty roster array of WRF rows or fleet_ref strings.");
+      const rows = [];
+      const summary = { total: items.length, licensed: 0, license_issues: 0, not_found: 0, foreign_ref: 0 };
+      for (const item of items) {
+        const ref = typeof item === "string" ? item : (item && item.entity && item.entity.fleet_ref) || (item && item.fleet_ref) || "";
+        const asOf = todayPT();
+        if (ref.startsWith("license-roster:")) { summary.foreign_ref += 1; rows.push({ fleet_ref: ref, display_name: null, verdict: "FOREIGN_REF", as_of: asOf, source: "Owned by the license-roster MCP server (app.classactionhero/license-roster). Check it there." }); continue; }
+        if (ref.startsWith("restaurant-risk:")) { summary.foreign_ref += 1; rows.push({ fleet_ref: ref, display_name: null, verdict: "FOREIGN_REF", as_of: asOf, source: "Owned by the restaurant-risk MCP server (app.classactionhero/restaurant-risk). Check it there." }); continue; }
+        if (!ref.startsWith("childcare:")) { summary.not_found += 1; rows.push({ fleet_ref: ref || null, display_name: null, verdict: "NOT FOUND", as_of: asOf, source: SODA_SOURCE }); continue; }
+        const found = await resolveProvider(ref);
+        if (!found) { summary.not_found += 1; rows.push({ fleet_ref: ref, display_name: null, verdict: "NOT FOUND", as_of: asOf, source: SODA_SOURCE }); continue; }
+        const v = found.verdictInfo.verdict;
+        if (v === "LICENSED") summary.licensed += 1; else if (v === "LICENSE ISSUES") summary.license_issues += 1; else summary.not_found += 1;
+        rows.push({ fleet_ref: ref, display_name: found.provider.name, verdict: v, as_of: asOf, source: SODA_SOURCE });
+      }
+      return dataResult({ verdict: `Roster check: ${summary.total} row(s): ${summary.licensed} LICENSED, ${summary.license_issues} LICENSE ISSUES, ${summary.not_found} NOT FOUND, ${summary.foreign_ref} FOREIGN_REF (owned by sibling servers, named per row).`, summary, rows }, data);
+    },
+  },
+};
+// === END TOOLS =======================================================
